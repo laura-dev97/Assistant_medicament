@@ -1,12 +1,17 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
+
 import '../models/acteur_role.dart';
 import '../models/medicament.dart';
 import '../services/api_service.dart';
+import '../services/local_medicament_storage.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({required this.onLogout, super.key});
+
+  final VoidCallback onLogout;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -14,6 +19,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final ApiService _apiService = ApiService();
+  final LocalMedicamentStorage _stockageLocal = LocalMedicamentStorage();
   final ImagePicker _picker = ImagePicker();
 
   ActeurRole _role = ActeurRole.usager;
@@ -23,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Medicament> _medicaments = [];
   bool _loadingCatalogue = false;
   bool _modeSecoursActif = false;
+  bool _medicamentsEnAttente = false;
   String? _erreurCatalogue;
 
   // --- État Assistant ---
@@ -51,6 +58,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _questionController.dispose();
+    _apiService.close();
     super.dispose();
   }
 
@@ -65,23 +73,97 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _chargerCatalogue() async {
     setState(() {
-      _loadingCatalogue = true;
+      _loadingCatalogue = _medicaments.isEmpty;
       _erreurCatalogue = null;
     });
+
+    List<Medicament> medicamentsLocaux = [];
+    List<Medicament> enAttente = [];
     try {
-      final items = await _apiService.getMedicaments();
-      if (!mounted) return;
-      setState(() {
-        _medicaments = items;
-        _modeSecoursActif = false;
-      });
+      medicamentsLocaux = await _stockageLocal.charger();
+      enAttente = await _stockageLocal.chargerEnAttente();
+      medicamentsLocaux = _fusionnerMedicaments(medicamentsLocaux, enAttente);
+      if (medicamentsLocaux.isNotEmpty && mounted) {
+        setState(() {
+          _medicaments = medicamentsLocaux;
+          _modeSecoursActif = true;
+          _medicamentsEnAttente = enAttente.isNotEmpty;
+          _loadingCatalogue = false;
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _medicaments = _apiService.catalogueLocal;
+        _erreurCatalogue = 'Erreur lecture du catalogue local : $e';
+      });
+    }
+
+    try {
+      var items = await _apiService.getMedicaments();
+      final encoreEnAttente = <Medicament>[];
+      for (
+        var indexEnAttente = 0;
+        indexEnAttente < enAttente.length;
+        indexEnAttente++
+      ) {
+        final medicament = enAttente[indexEnAttente];
+        final existeDeja = items.any(
+          (item) =>
+              item.nom.trim().toLowerCase() ==
+                  medicament.nom.trim().toLowerCase() &&
+              item.molecule.trim().toLowerCase() ==
+                  medicament.molecule.trim().toLowerCase(),
+        );
+        if (existeDeja) {
+          await _stockageLocal.retirerDeLaFile(medicament.id);
+          continue;
+        }
+
+        try {
+          final ajoute = await _apiService.ajouterMedicament(
+            nom: medicament.nom,
+            molecule: medicament.molecule,
+            posologie: medicament.posologie,
+            effetsSecondaires: medicament.effetsSecondaires,
+            contreIndications: medicament.contreIndications,
+          );
+          items = [...items, ajoute];
+          await _stockageLocal.retirerDeLaFile(medicament.id);
+        } catch (e) {
+          encoreEnAttente.addAll(enAttente.skip(indexEnAttente));
+          if (!mounted) return;
+          setState(() {
+            _erreurCatalogue = e.toString();
+          });
+          break;
+        }
+      }
+
+      final catalogue = _fusionnerMedicaments(items, encoreEnAttente);
+      await _stockageLocal.sauvegarder(catalogue);
+      if (!mounted) return;
+      setState(() {
+        _medicaments = catalogue;
+        _modeSecoursActif = encoreEnAttente.isNotEmpty;
+        _medicamentsEnAttente = encoreEnAttente.isNotEmpty;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final catalogueSecours = _fusionnerMedicaments(
+        medicamentsLocaux,
+        enAttente,
+      );
+      setState(() {
+        _medicaments = catalogueSecours.isNotEmpty
+            ? catalogueSecours
+            : _apiService.catalogueLocal;
         _modeSecoursActif = true;
+        _medicamentsEnAttente = enAttente.isNotEmpty;
         _erreurCatalogue = e.toString();
       });
+      if (catalogueSecours.isNotEmpty) {
+        await _stockageLocal.sauvegarder(catalogueSecours);
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -89,6 +171,28 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     }
+  }
+
+  List<Medicament> _fusionnerMedicaments(
+    List<Medicament> catalogue,
+    List<Medicament> enAttente,
+  ) {
+    final resultat = List<Medicament>.from(catalogue);
+    for (final medicament in enAttente) {
+      final index = resultat.indexWhere(
+        (item) =>
+            item.nom.trim().toLowerCase() ==
+                medicament.nom.trim().toLowerCase() &&
+            item.molecule.trim().toLowerCase() ==
+                medicament.molecule.trim().toLowerCase(),
+      );
+      if (index == -1) {
+        resultat.add(medicament);
+      } else {
+        resultat[index] = medicament;
+      }
+    }
+    return resultat;
   }
 
   Future<void> _ouvrirDialogueAjoutMedicament() async {
@@ -109,7 +213,9 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               TextField(
                 controller: nomCtrl,
-                decoration: const InputDecoration(labelText: 'Nom (ex: Amoxicilline 500mg)'),
+                decoration: const InputDecoration(
+                  labelText: 'Nom (ex: Amoxicilline 500mg)',
+                ),
               ),
               TextField(
                 controller: moleculeCtrl,
@@ -121,7 +227,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               TextField(
                 controller: contreIndicationsCtrl,
-                decoration: const InputDecoration(labelText: 'Contre-indications'),
+                decoration: const InputDecoration(
+                  labelText: 'Contre-indications',
+                ),
               ),
             ],
           ),
@@ -149,34 +257,79 @@ class _HomeScreenState extends State<HomeScreen> {
     if (nom.isEmpty || molecule.isEmpty || posologie.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Veuillez remplir le nom, la molécule et la posologie.')),
+        const SnackBar(
+          content: Text(
+            'Veuillez remplir le nom, la molécule et la posologie.',
+          ),
+        ),
       );
       return;
     }
 
+    final medicamentLocal = Medicament(
+      id: -DateTime.now().microsecondsSinceEpoch,
+      nom: nom,
+      molecule: molecule,
+      posologie: posologie,
+      effetsSecondaires: 'A verifier avec un professionnel de sante',
+      contreIndications: contreIndications.isEmpty
+          ? 'A verifier selon le dossier patient'
+          : contreIndications,
+      sansOrdonnance: true,
+      valide: true,
+    );
+
     try {
-      await _apiService.ajouterMedicament(
+      final medicament = await _apiService.ajouterMedicament(
         nom: nom,
         molecule: molecule,
         posologie: posologie,
-        contreIndications:
-            contreIndications.isEmpty ? 'A verifier selon le dossier patient' : contreIndications,
+        effetsSecondaires: medicamentLocal.effetsSecondaires,
+        contreIndications: contreIndications.isEmpty
+            ? 'A verifier selon le dossier patient'
+            : contreIndications,
       );
-      await _chargerCatalogue();
+      final catalogue = _fusionnerMedicaments(_medicaments, [medicament]);
+      await _stockageLocal.sauvegarder(catalogue);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Fiche "$nom" ajoutée.')),
-      );
+      setState(() {
+        _medicaments = catalogue;
+        _modeSecoursActif = false;
+      });
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Fiche "$nom" ajoutée.')));
     } catch (e) {
       if (!mounted) return;
+      if (e is ApiRequestException &&
+          e.statusCode >= 400 &&
+          e.statusCode < 500) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Erreur ajout : $e')));
+        return;
+      }
+
+      await _stockageLocal.ajouterEnAttente(medicamentLocal);
+      if (!mounted) return;
+      setState(() {
+        _medicaments = _fusionnerMedicaments(_medicaments, [medicamentLocal]);
+        _modeSecoursActif = true;
+        _medicamentsEnAttente = true;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Erreur ajout : $e')),
+        SnackBar(
+          content: Text(
+            'Connexion indisponible : "$nom" est conservé sur cet appareil '
+            'et sera synchronisé dès que le serveur répondra.',
+          ),
+        ),
       );
     }
   }
 
   Future<void> _ouvrirDialogueSignalement(Medicament med) async {
-    final motifCtrl = TextEditingController(text: 'Produit suspect ou notice incomplète');
+    final motifCtrl = TextEditingController(
+      text: 'Produit suspect ou notice incomplète',
+    );
 
     final envoyer = await showDialog<bool>(
       context: context,
@@ -204,7 +357,9 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     if (envoyer != true) return;
-    final motif = motifCtrl.text.trim().isEmpty ? 'Signalement usager' : motifCtrl.text.trim();
+    final motif = motifCtrl.text.trim().isEmpty
+        ? 'Signalement usager'
+        : motifCtrl.text.trim();
 
     final msg = await _apiService.signalerMedicament(
       nomMedicament: med.nom,
@@ -341,6 +496,13 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Assistant Médical'),
+        actions: [
+          IconButton(
+            tooltip: 'Se déconnecter',
+            onPressed: widget.onLogout,
+            icon: const Icon(Icons.logout),
+          ),
+        ],
       ),
       floatingActionButton: (safeIndex == 0 && peutAjouter)
           ? FloatingActionButton.extended(
@@ -395,19 +557,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 color: Colors.amber.shade100,
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: const Text(
-                'Serveur distant injoignable : affichage des données locales de secours.',
-                style: TextStyle(fontSize: 12),
+              child: Text(
+                _medicamentsEnAttente
+                    ? 'Connexion au serveur indisponible : les fiches en attente restent sur cet appareil et seront synchronisées au prochain accès.'
+                    : 'Serveur distant injoignable : affichage du dernier catalogue enregistré sur cet appareil.',
+                style: const TextStyle(fontSize: 12),
               ),
             ),
-          Expanded(
-            child: _buildTabContent(safeIndex),
-          ),
+          Expanded(child: _buildTabContent(safeIndex)),
         ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: safeIndex,
-        onDestinationSelected: (index) => setState(() => _selectedIndex = index),
+        onDestinationSelected: (index) =>
+            setState(() => _selectedIndex = index),
         destinations: destinations,
       ),
     );
@@ -441,7 +604,10 @@ class _HomeScreenState extends State<HomeScreen> {
               const Text('Aucun médicament disponible.'),
               if (_erreurCatalogue != null) ...[
                 const SizedBox(height: 8),
-                Text(_erreurCatalogue!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                Text(
+                  _erreurCatalogue!,
+                  style: const TextStyle(color: Colors.red, fontSize: 12),
+                ),
               ],
               const SizedBox(height: 12),
               ElevatedButton(
@@ -474,9 +640,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       Expanded(
                         child: Text(
                           med.nom,
-                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.bold,
-                              ),
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.bold),
                         ),
                       ),
                       if (_role == ActeurRole.usager)
@@ -499,8 +664,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             ? 'Vue Professionnel de santé : fiche vérifiable / évaluable'
                             : 'Vue Administrateur : supervision du catalogue',
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
                       ),
                     ),
                 ],
@@ -553,9 +718,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     Text(
                       'Réponse de l\'assistant',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
                     SelectableText(_reponseAssistant!),
@@ -642,7 +806,9 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: _loadingEvaluation ? null : _lancerEvaluation,
             icon: const Icon(Icons.play_arrow),
             label: Text(
-              _loadingEvaluation ? 'Évaluation en cours...' : 'Lancer l\'évaluation',
+              _loadingEvaluation
+                  ? 'Évaluation en cours...'
+                  : 'Lancer l\'évaluation',
             ),
           ),
           const SizedBox(height: 14),
