@@ -51,3 +51,21 @@ class EvaluationResponse(BaseModel):
     precision: float
     rappel: float
     f1_score: float
+
+
+class InscriptionRequest(BaseModel):
+    nom: str
+    prenom: str
+    email: str
+    mot_de_passe: str
+
+
+class ConnexionRequest(BaseModel):
+    email: str
+    mot_de_passe: str
+
+
+class UtilisateurResponse(BaseModel):
+    nom: str
+    prenom: str
+    email: str

@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.database import Base, engine
-from app.routers import assistant, evaluation, medicaments
+from app.routers import assistant, auth, evaluation, medicaments
 
 Base.metadata.create_all(bind=engine)
 
@@ -16,6 +16,7 @@ app.add_middleware(
 )
 
 app.include_router(medicaments.router)
+app.include_router(auth.router)
 app.include_router(assistant.router)
 app.include_router(evaluation.router)
 

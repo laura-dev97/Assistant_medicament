@@ -4,7 +4,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:medecine_mobile/models/medicament.dart';
-import 'package:medecine_mobile/services/local_auth_service.dart';
+import 'package:medecine_mobile/services/auth_service.dart';
 import 'package:medecine_mobile/services/local_medicament_storage.dart';
 import 'package:medecine_mobile/services/api_service.dart';
 
@@ -86,40 +86,73 @@ void main() {
     },
   );
 
+  test('l’inscription et la connexion passent par le serveur', () async {
+    final client = MockClient((request) async {
+      expect(request.url.path, '/auth/register');
+      expect(request.headers['content-type'], contains('application/json'));
+      expect(request.body, contains('"email":"test@example.com"'));
+      return http.Response(
+        '{"email":"test@example.com","nom":"Dupont","prenom":"Camille"}',
+        201,
+      );
+    });
+    final auth = AuthService(client: client);
+
+    await auth.creerCompte(
+      nom: 'Dupont',
+      prenom: 'Camille',
+      email: 'test@example.com',
+      motDePasse: 'motdepasse123',
+    );
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences.getString('com.assistant_medicament.server_session'),
+      'test@example.com',
+    );
+    expect(await auth.sessionEnCours(), 'test@example.com');
+    auth.close();
+  });
+
   test(
-    'le compte local restaure la session et refuse un mauvais mot de passe',
+    'une connexion valide ouvre la session renvoyée par le serveur',
     () async {
-      final auth = LocalAuthService();
+      final client = MockClient((request) async {
+        expect(request.url.path, '/auth/login');
+        expect(request.body, contains('"email":"test@example.com"'));
+        return http.Response('{"email":"test@example.com"}', 200);
+      });
+      final auth = AuthService(client: client);
 
-      await auth.creerCompte(
-        nom: 'Dupont',
-        prenom: 'Camille',
-        email: 'test@example.com',
-        motDePasse: 'motdepasse123',
-      );
-      final preferences = await SharedPreferences.getInstance();
-      expect(
-        preferences.getString('com.assistant_medicament.local_accounts'),
-        contains('"nom":"Dupont"'),
-      );
-      expect(
-        preferences.getString('com.assistant_medicament.local_accounts'),
-        contains('"prenom":"Camille"'),
-      );
-      expect(await auth.sessionEnCours(), 'test@example.com');
-
-      await auth.deconnecter();
-      expect(await auth.sessionEnCours(), isNull);
-
-      await expectLater(
-        auth.connecter(email: 'test@example.com', motDePasse: 'incorrect'),
-        throwsA(isA<StateError>()),
-      );
       await auth.connecter(
         email: 'TEST@example.com',
         motDePasse: 'motdepasse123',
       );
+
       expect(await auth.sessionEnCours(), 'test@example.com');
+      auth.close();
     },
   );
+
+  test('un échec de connexion serveur ne crée pas de session locale', () async {
+    final client = MockClient(
+      (_) async => http.Response(
+        '{"detail":"Adresse e-mail ou mot de passe incorrect."}',
+        401,
+      ),
+    );
+    final auth = AuthService(client: client);
+
+    await expectLater(
+      auth.connecter(email: 'test@example.com', motDePasse: 'incorrect'),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          'Adresse e-mail ou mot de passe incorrect.',
+        ),
+      ),
+    );
+    expect(await auth.sessionEnCours(), isNull);
+    auth.close();
+  });
 }

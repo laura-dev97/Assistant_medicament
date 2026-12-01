@@ -20,3 +20,12 @@ définie.
 Après la configuration, vérifiez `GET /medicaments/`, puis ajoutez une fiche
 depuis l'application et vérifiez qu'elle apparaît sur un autre appareil. La
 base PostgreSQL doit être la même pour l'API consommée par tous les APK.
+
+## Comptes mobiles
+
+Les routes `POST /auth/register` et `POST /auth/login` enregistrent les comptes
+dans la même base de données persistante. Les mots de passe sont stockés sous
+forme de hachages PBKDF2 salés. Déployez le backend mis à jour avant de créer
+des comptes depuis l'application. Les anciens comptes enregistrés uniquement
+sur un appareil ne sont pas transférables : leurs utilisateurs doivent créer
+un nouveau compte après le déploiement.

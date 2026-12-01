@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../services/local_auth_service.dart';
+import '../services/auth_service.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({
@@ -9,7 +9,7 @@ class AuthScreen extends StatefulWidget {
     super.key,
   });
 
-  final LocalAuthService authService;
+  final AuthService authService;
   final ValueChanged<String> onAuthenticated;
 
   @override
@@ -64,7 +64,7 @@ class _AuthScreenState extends State<AuthScreen> {
       if (mounted) setState(() => _erreur = error.message);
     } catch (error) {
       if (mounted) {
-        setState(() => _erreur = 'Impossible d’enregistrer le compte : $error');
+        setState(() => _erreur = 'Impossible de contacter le serveur : $error');
       }
     } finally {
       if (mounted) setState(() => _enCours = false);
@@ -103,7 +103,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     const SizedBox(height: 8),
                     Text(
                       _creationCompte
-                          ? 'Créez un compte local pour continuer.'
+                          ? 'Créez votre compte pour continuer.'
                           : 'Connectez-vous pour accéder à l’application.',
                       textAlign: TextAlign.center,
                     ),
@@ -233,8 +233,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Compte stocké uniquement sur cet appareil. Cette connexion locale '
-                      'ne remplace pas une authentification serveur.',
+                      'Votre compte est enregistré sur le serveur et peut être utilisé '
+                      'sur vos appareils.',
                       style: theme.textTheme.bodySmall,
                       textAlign: TextAlign.center,
                     ),

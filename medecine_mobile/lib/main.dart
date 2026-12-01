@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
-import 'services/local_auth_service.dart';
+import 'services/auth_service.dart';
 
 void main() {
   runApp(const MedecineApp());
@@ -16,7 +16,7 @@ class MedecineApp extends StatefulWidget {
 }
 
 class _MedecineAppState extends State<MedecineApp> {
-  final LocalAuthService _authService = LocalAuthService();
+  final AuthService _authService = AuthService();
   String? _emailConnecte;
   bool _initialisationTerminee = false;
 
@@ -42,6 +42,12 @@ class _MedecineAppState extends State<MedecineApp> {
   Future<void> _deconnecter() async {
     await _authService.deconnecter();
     if (mounted) setState(() => _emailConnecte = null);
+  }
+
+  @override
+  void dispose() {
+    _authService.close();
+    super.dispose();
   }
 
   @override
